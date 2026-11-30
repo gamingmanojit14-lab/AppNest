@@ -14,12 +14,12 @@
  * credentials here. Firestore Security Rules enforce access.
  */
 export const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_APP_ID"
+  apiKey: "AIzaSyArwprVJhJPvAAwVgf-t9zGDLXl_MRXI4w",
+  authDomain: "linkpotarl.firebaseapp.com",
+  projectId: "linkpotarl",
+  storageBucket: "linkpotarl.firebasestorage.app",
+  messagingSenderId: "740085605960",
+  appId: "1:740085605960:web:ea192332989c851e8e5a7d"
 };
 
 /**
