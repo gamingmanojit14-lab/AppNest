@@ -1,0 +1,64 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Admin membership is determined by the existence of
+    // /admins/{uid}. Admin records are provisioned ONLY through
+    // the Firebase Console or a trusted server-side process.
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // ---------- admins collection ----------
+    // Nobody (public or admin) may write via the client SDK.
+    // Owner provisions admin docs in the Firebase Console.
+    match /admins/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // ---------- apps collection ----------
+    match /apps/{appId} {
+
+      // Public read only for published apps; admins can read all.
+      allow read: if isAdmin() || resource.data.published == true;
+
+      // Only admins may create.
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasAll([
+             'name','category','version','android','description',
+             'downloadUrl','releasePageUrl','iconUrl','notes',
+             'downloads','published','createdAt','updatedAt'
+           ])
+        && request.resource.data.downloads == 0
+        && request.resource.data.published is bool;
+
+      // Full admin update.
+      allow update: if isAdmin();
+
+      // Admin-only delete.
+      allow delete: if isAdmin();
+
+      // ---- Download counter (public, restricted) ----
+      // This is a *secondary* match that whitelists ONLY the
+      // downloads field for anonymous increment by exactly +1.
+      // Firestore evaluates updates against the most specific
+      // matching rule that grants access. To keep this safe and
+      // unambiguous we require the caller to be unauthenticated
+      // (public visitor) and the diff to be exactly the downloads
+      // field, +1.
+      allow update: if !isSignedIn()
+        && resource.data.published == true
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['downloads'])
+        && request.resource.data.downloads == resource.data.downloads + 1;
+    }
+  }
+}
