@@ -334,3 +334,56 @@ img { max-width: 100%; display: block; }
   .nav-links a { display: none; }
   .nav-links a[data-nav], .nav-links #openAdminBtn { display: inline-flex; }
 }
+
+
+/* ---------- GitHub Auto Import + version history ---------- */
+.repo-scan-panel {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+.repo-scan-row {
+  display: flex;
+  gap: 9px;
+  margin-top: 8px;
+}
+.repo-scan-row input { flex: 1; min-width: 0; }
+.repo-scan-status {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--grad-soft);
+  color: var(--text);
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+}
+.version-history { display: grid; gap: 9px; }
+.version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+.version-info { min-width: 0; }
+.version-info strong { display: inline-block; margin-right: 8px; }
+.version-info .muted { margin-top: 3px; font-size: .82rem; overflow-wrap: anywhere; }
+.version-latest {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 2px 7px;
+  border-radius: 20px;
+  background: rgba(52,211,153,.14);
+  color: var(--mint-soft);
+  font-size: .65rem;
+  font-weight: 800;
+  letter-spacing: .05em;
+}
+@media (max-width: 560px) {
+  .repo-scan-row { flex-direction: column; }
+  .version-row { align-items: flex-start; }
+}
