@@ -167,6 +167,19 @@
             <input type="text" id="fVersion" required maxlength="40" placeholder="1.0.0" />
           </label>
           <label class="field">
+            <span>Version Code (Android)</span>
+            <input type="number" id="fVersionCode" min="1" step="1" placeholder="e.g. 12" />
+          </label>
+          <div class="field field-full repo-scan-panel">
+            <span>GitHub Repository URL — Auto Import</span>
+            <div class="repo-scan-row">
+              <input type="url" id="fRepositoryUrl" placeholder="https://github.com/OWNER/REPOSITORY" />
+              <button type="button" class="btn btn-ghost" id="scanRepoBtn">Scan Repository ↗</button>
+            </div>
+            <small class="hint">Scans public repository metadata, README, Gradle version, image assets and latest GitHub Releases. No token required; GitHub rate limits apply.</small>
+            <p id="repoScanStatus" class="repo-scan-status" hidden aria-live="polite"></p>
+          </div>
+          <label class="field">
             <span>Minimum Android version *</span>
             <input type="text" id="fAndroid" required maxlength="40" placeholder="Android 8.0+" />
           </label>
