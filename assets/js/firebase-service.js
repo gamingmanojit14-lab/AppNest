@@ -10,7 +10,7 @@ import {
 import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, updateDoc,
   deleteDoc, query, where, orderBy, limit, startAfter, serverTimestamp,
-  increment
+  increment, setDoc
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, isConfigMissing } from "../../firebase-config.js";
 
@@ -122,6 +122,9 @@ export async function updateApp(id, data) {
 }
 
 export async function deleteApp(id) {
+  // Firestore does not cascade-delete subcollections.
+  const versions = await getDocs(versionsRef(id));
+  for (const versionDoc of versions.docs) await deleteDoc(versionDoc.ref);
   return deleteDoc(doc(db, APPS, id));
 }
 
@@ -130,3 +133,86 @@ export async function setPublished(id, published) {
 }
 
 export { serverTimestamp };
+
+
+// ---------- App version history ----------
+function versionsRef(appId) {
+  return collection(db, APPS, appId, "versions");
+}
+
+export async function createAppVersion(appId, versionData) {
+  const version = String(versionData.version || "").trim();
+  if (!version) throw new Error("Version number is required.");
+  const versionId = version.replaceAll("/", "_");
+  // Keep history: never overwrite an existing version silently.
+  const ref = doc(db, APPS, appId, "versions", versionId);
+  const existing = await getDoc(ref);
+  if (existing.exists()) throw new Error(`Version ${version} already exists for this app.`);
+  const snap = await getDocs(versionsRef(appId));
+  const batchVersions = snap.docs.map(d => d.data());
+  const highestCode = batchVersions.reduce((m, v) => Math.max(m, Number(v.versionCode) || 0), 0);
+  const code = Number(versionData.versionCode) || 0;
+  if (code && highestCode && code <= highestCode) {
+    throw new Error("The new versionCode must be greater than the previous versionCode.");
+  }
+  await setDoc(ref, {
+    ...versionData,
+    version,
+    downloads: 0,
+    isLatest: true,
+    publishedAt: serverTimestamp(),
+    createdAt: serverTimestamp()
+  });
+  // Mark other versions as not latest.
+  for (const d of snap.docs) {
+    if (d.data().isLatest) await updateDoc(d.ref, { isLatest: false });
+  }
+  await updateDoc(doc(db, APPS, appId), {
+    version,
+    versionCode: code || null,
+    downloadUrl: versionData.downloadUrl || "",
+    releasePageUrl: versionData.releasePageUrl || "",
+    notes: versionData.releaseNotes || "",
+    updatedAt: serverTimestamp()
+  });
+  return versionId;
+}
+
+export async function fetchAppVersions(appId) {
+  const snap = await getDocs(query(versionsRef(appId), orderBy("publishedAt", "desc")));
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
+export async function incrementVersionDownload(appId, versionId) {
+  try {
+    await updateDoc(doc(db, APPS, appId, "versions", versionId), { downloads: increment(1) });
+  } catch (err) {
+    console.warn("[AppNest] Version download counter failed:", err);
+  }
+}
+
+export async function setLatestVersion(appId, versionId) {
+  const snap = await getDocs(versionsRef(appId));
+  for (const d of snap.docs) {
+    await updateDoc(d.ref, { isLatest: d.id === versionId });
+  }
+  const selected = snap.docs.find(d => d.id === versionId);
+  if (!selected) throw new Error("Version not found.");
+  const v = selected.data();
+  await updateDoc(doc(db, APPS, appId), {
+    version: v.version,
+    versionCode: v.versionCode || null,
+    downloadUrl: v.downloadUrl,
+    releasePageUrl: v.releasePageUrl || "",
+    notes: v.releaseNotes || "",
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function deleteAppVersion(appId, versionId) {
+  const ref = doc(db, APPS, appId, "versions", versionId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  if (snap.data().isLatest) throw new Error("Select another latest version before deleting this one.");
+  return deleteDoc(ref);
+}

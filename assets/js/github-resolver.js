@@ -99,3 +99,91 @@ export async function resolveApkAssets(rawUrl) {
     assets: apkAssets
   };
 }
+
+
+/**
+ * Scan a public GitHub repository and infer Android app metadata.
+ * No token is required for public repositories (subject to GitHub rate limits).
+ * Metadata is best-effort: values are only filled when a source is found.
+ */
+export async function scanGithubRepository(raw) {
+  const u = new URL((raw || "").trim());
+  if (u.protocol !== "https:" || u.hostname !== "github.com") {
+    throw new Error("Enter a valid public GitHub repository URL.");
+  }
+  const parts = u.pathname.split("/").filter(Boolean);
+  if (parts.length < 2) throw new Error("Repository URL must look like https://github.com/OWNER/REPO");
+  const owner = parts[0], repo = parts[1].replace(/\.git$/i, "");
+  const headers = { Accept: "application/vnd.github+json" };
+  async function api(path) {
+    const res = await fetch(`${GH_API}${path}`, { headers });
+    if (res.status === 404) return null;
+    if (res.status === 403 || res.status === 429) throw new Error("GitHub API rate limit reached. Wait a while and try again.");
+    if (!res.ok) throw new Error(`GitHub API error (${res.status}).`);
+    return res.json();
+  }
+  const repoInfo = await api(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+  if (!repoInfo) throw new Error("Repository not found or not public.");
+  const [readme, releases, tree] = await Promise.all([
+    api(`/repos/${owner}/${repo}/readme`),
+    api(`/repos/${owner}/${repo}/releases?per_page=30`),
+    api(`/repos/${owner}/${repo}/git/trees/${encodeURIComponent(repoInfo.default_branch || "main")}?recursive=1`)
+  ]);
+  const decode = b64 => {
+    try { return decodeURIComponent(escape(atob((b64 || "").replace(/\n/g, "")))); }
+    catch { try { return atob((b64 || "").replace(/\n/g, "")); } catch { return ""; } }
+  };
+  const readmeText = readme?.content ? decode(readme.content) : "";
+  const files = (tree?.tree || []).filter(x => x.type === "blob").map(x => x.path);
+  const findFile = regex => files.find(f => regex.test(f));
+  const gradlePath = findFile(/(^|\/)app\/build\.gradle(\.kts)?$/i) || findFile(/(^|\/)build\.gradle(\.kts)?$/i);
+  let gradleText = "";
+  if (gradlePath) {
+    const blob = await api(`/repos/${owner}/${repo}/contents/${gradlePath.split("/").map(encodeURIComponent).join("/")}`);
+    if (blob?.content) gradleText = decode(blob.content);
+  }
+  const manifestPath = findFile(/(^|\/)AndroidManifest\.xml$/i);
+  let manifestText = "";
+  if (manifestPath) {
+    const blob = await api(`/repos/${owner}/${repo}/contents/${manifestPath.split("/").map(encodeURIComponent).join("/")}`);
+    if (blob?.content) manifestText = decode(blob.content);
+  }
+  const readmeTitle = (readmeText.match(/^#\s+(.+)$/m) || [])[1]?.trim();
+  const gradleVersion = (gradleText.match(/versionName\s*[= ]\s*["']([^"']+)["']/) || [])[1];
+  const gradleCode = (gradleText.match(/versionCode\s*[= ]\s*(\d+)/) || [])[1];
+  const latestRelease = (releases || []).find(r => !r.draft && !r.prerelease) || (releases || [])[0] || null;
+  const releaseVersion = latestRelease?.tag_name?.replace(/^v/i, "");
+  const apkAssets = (releases || []).flatMap(r => (r.assets || [])
+    .filter(a => /\.apk$/i.test(a.name))
+    .map(a => ({ name:a.name, size:a.size, url:a.browser_download_url, release:r })));
+  const imagePaths = files.filter(f => /\.(png|jpe?g|webp|svg)$/i.test(f));
+  const preferred = imagePaths.find(f => /(^|\/)(app[-_]?icon|ic_launcher|logo|icon)([-_.@/]|$)/i.test(f))
+    || imagePaths.find(f => /(^|\/)assets?\//i.test(f))
+    || imagePaths[0];
+  const iconUrl = preferred
+    ? `https://raw.githubusercontent.com/${owner}/${repo}/${repoInfo.default_branch}/${preferred.split("/").map(encodeURIComponent).join("/")}`
+    : "";
+  const description = (repoInfo.description || (readmeText
+    .replace(/^#.*$/gm, "").replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[[^\]]+\]\([^)]+\)/g, "$1").trim().split(/\n\s*\n/)[0])) || "";
+  const release = latestRelease;
+  return {
+    owner, repo, repositoryUrl: repoInfo.html_url,
+    name: readmeTitle || repoInfo.name.replace(/[-_]/g, " "),
+    description: description.slice(0, 2000),
+    iconUrl,
+    version: gradleVersion || releaseVersion || "",
+    versionCode: gradleCode ? Number(gradleCode) : null,
+    releasePageUrl: release?.html_url || `https://github.com/${owner}/${repo}/releases`,
+    releaseNotes: release?.body || "",
+    latestReleaseTag: release?.tag_name || "",
+    apkAssets,
+    defaultBranch: repoInfo.default_branch,
+    hasAndroidManifest: !!manifestPath,
+    hasGradleFile: !!gradlePath,
+    imageCandidates: imagePaths.slice(0, 40).map(path => ({
+      path,
+      url: `https://raw.githubusercontent.com/${owner}/${repo}/${repoInfo.default_branch}/${path.split("/").map(encodeURIComponent).join("/")}`
+    }))
+  };
+}

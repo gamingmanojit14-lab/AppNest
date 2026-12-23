@@ -3,9 +3,9 @@
  * Mounted by main.js only after admin auth is verified.
  */
 import {
-  fetchAllApps, createApp, updateApp, deleteApp, setPublished
+  fetchAllApps, createApp, updateApp, deleteApp, setPublished, createAppVersion
 } from "./firebase-service.js";
-import { resolveApkAssets, validateDirectApkUrl, parseGithubUrl } from "./github-resolver.js";
+import { resolveApkAssets, validateDirectApkUrl, parseGithubUrl, scanGithubRepository } from "./github-resolver.js";
 import { el, fmtNumber, fmtDate, safeHttpsUrl, toast, debounce } from "./ui.js";
 
 let opts = null;
@@ -18,6 +18,7 @@ export async function mountAdminDashboard(options) {
   wireTabs();
   wirePublishForm();
   wireResolver();
+  wireGithubScanner();
   await refresh();
   return { refresh };
 }
@@ -148,16 +149,17 @@ async function onSubmitPublish(e) {
     name: document.getElementById("fName").value.trim(),
     category: document.getElementById("fCategory").value,
     version: document.getElementById("fVersion").value.trim(),
+    versionCode: Number(document.getElementById("fVersionCode")?.value) || null,
     android: document.getElementById("fAndroid").value.trim(),
     description: document.getElementById("fDescription").value.trim(),
     notes: document.getElementById("fNotes").value.trim(),
     iconUrl: document.getElementById("fIconUrl").value.trim(),
     downloadUrl: document.getElementById("fDownloadUrl").value.trim(),
     releasePageUrl: document.getElementById("fReleasePageUrl").value.trim(),
+    repositoryUrl: document.getElementById("fRepositoryUrl")?.value.trim() || "",
     published: document.getElementById("fPublished").checked
   };
 
-  // Validate URL fields.
   const dl = safeHttpsUrl(data.downloadUrl);
   if (!dl) return showErr(errEl, "APK download URL must be a valid HTTPS URL.");
   try { validateDirectApkUrl(dl); }
@@ -171,19 +173,45 @@ async function onSubmitPublish(e) {
 
   const btn = document.getElementById("publishSubmit");
   btn.disabled = true;
-
   try {
     if (editId) {
+      const old = allApps.find(a => a.id === editId);
+      if (old && old.version !== data.version) {
+        // Backfill the legacy current release once, then add the new release.
+        await createAppVersion(editId, {
+          version: old.version, versionCode: old.versionCode || null,
+          downloadUrl: old.downloadUrl || "",
+          releasePageUrl: old.releasePageUrl || "",
+          releaseNotes: old.notes || "",
+          repositoryUrl: old.repositoryUrl || "",
+          published: old.published
+        }).catch(err => {
+          if (!String(err?.message || "").includes("already exists")) throw err;
+        });
+        await createAppVersion(editId, {
+          version: data.version, versionCode: data.versionCode,
+          downloadUrl: data.downloadUrl, releasePageUrl: data.releasePageUrl,
+          releaseNotes: data.notes, repositoryUrl: data.repositoryUrl,
+          published: data.published
+        });
+      }
       await updateApp(editId, data);
-      okEl.textContent = "Application updated.";
-      okEl.hidden = false;
-      toast("Application updated.", "success");
+      okEl.textContent = old?.version !== data.version
+        ? "New version saved. Previous versions remain in history."
+        : "Application updated.";
+      toast(okEl.textContent, "success");
     } else {
-      await createApp(data);
-      okEl.textContent = "Application published.";
-      okEl.hidden = false;
-      toast("Application published.", "success");
+      const ref = await createApp(data);
+      await createAppVersion(ref.id, {
+        version: data.version, versionCode: data.versionCode,
+        downloadUrl: data.downloadUrl, releasePageUrl: data.releasePageUrl,
+        releaseNotes: data.notes, repositoryUrl: data.repositoryUrl,
+        published: data.published
+      });
+      okEl.textContent = "Application and first version published.";
+      toast(okEl.textContent, "success");
     }
+    okEl.hidden = false;
     resetForm();
     await refresh();
     opts?.onChanged?.();
@@ -205,12 +233,14 @@ function startEdit(app) {
   document.getElementById("fName").value = app.name || "";
   document.getElementById("fCategory").value = app.category || "Others";
   document.getElementById("fVersion").value = app.version || "";
+  document.getElementById("fVersionCode").value = app.versionCode || "";
   document.getElementById("fAndroid").value = app.android || "";
   document.getElementById("fDescription").value = app.description || "";
   document.getElementById("fNotes").value = app.notes || "";
   document.getElementById("fIconUrl").value = app.iconUrl || "";
   document.getElementById("fDownloadUrl").value = app.downloadUrl || "";
   document.getElementById("fReleasePageUrl").value = app.releasePageUrl || "";
+  document.getElementById("fRepositoryUrl").value = app.repositoryUrl || "";
   document.getElementById("fPublished").checked = !!app.published;
   document.getElementById("publishHeading").textContent = "Edit Application";
   document.getElementById("publishSubmit").textContent = "Save Changes";
@@ -257,6 +287,42 @@ function confirmDelete(app) {
       toast("Delete failed: " + (err?.message || err), "error");
     }
   })();
+}
+
+// ---------- GitHub repository metadata scanner ----------
+function wireGithubScanner() {
+  const btn = document.getElementById("scanRepoBtn");
+  const input = document.getElementById("fRepositoryUrl");
+  const status = document.getElementById("repoScanStatus");
+  if (!btn || !input || btn.dataset.wired) return;
+  btn.dataset.wired = "1";
+  btn.addEventListener("click", async () => {
+    const url = input.value.trim();
+    if (!url) return toast("Paste a public GitHub repository URL first.", "error");
+    btn.disabled = true;
+    status.hidden = false;
+    status.textContent = "Scanning repository, README, Gradle files and Releases…";
+    try {
+      const meta = await scanGithubRepository(url);
+      if (meta.name) document.getElementById("fName").value = meta.name;
+      if (meta.description) document.getElementById("fDescription").value = meta.description;
+      if (meta.iconUrl) document.getElementById("fIconUrl").value = meta.iconUrl;
+      if (meta.version) document.getElementById("fVersion").value = meta.version;
+      if (meta.versionCode) document.getElementById("fVersionCode").value = meta.versionCode;
+      if (meta.releasePageUrl) document.getElementById("fReleasePageUrl").value = meta.releasePageUrl;
+      if (meta.releaseNotes) document.getElementById("fNotes").value = meta.releaseNotes;
+      if (meta.apkAssets.length) {
+        document.getElementById("fDownloadUrl").value = meta.apkAssets[0].url;
+        status.textContent = `Found ${meta.apkAssets.length} APK asset(s). Selected: ${meta.apkAssets[0].name}. Check all fields before publishing.`;
+      } else {
+        status.textContent = "Metadata scanned, but no APK was found in public Releases. Add a direct APK URL manually.";
+      }
+      toast("Repository scan completed. Review the detected values.", "success");
+    } catch (err) {
+      status.textContent = err.message || "Repository scan failed.";
+      toast(status.textContent, "error");
+    } finally { btn.disabled = false; }
+  });
 }
 
 // ---------- GitHub resolver ----------

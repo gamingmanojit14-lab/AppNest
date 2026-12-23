@@ -5,7 +5,7 @@
  */
 import {
   initFirebase, getConfigError, getAuthInstance, observeAuth, loginWithEmail,
-  logout, isAdminUser, fetchPublishedApps, incrementDownload, getDb
+  logout, isAdminUser, fetchPublishedApps, incrementDownload, getDb, fetchAppVersions, incrementVersionDownload
 } from "./firebase-service.js";
 import { mountAdminDashboard } from "./admin.js";
 import {
@@ -335,7 +335,7 @@ function cardEl(app) {
 }
 
 // ---------- Details modal ----------
-function openDetails(app) {
+async function openDetails(app) {
   const box = document.getElementById("detailsContent");
   if (!box) return;
   box.innerHTML = "";
@@ -367,6 +367,56 @@ function openDetails(app) {
     detailItem("Downloads", fmtNumber(app.downloads || 0))
   ]);
   box.appendChild(grid);
+
+  // Version history is stored in an app subcollection. Older records
+  // created before version history existed continue to use app fields.
+  const versionsHeading = el("h3", { text: "Version History", attrs: { style: "margin:20px 0 10px;font-size:1rem;" } });
+  box.appendChild(versionsHeading);
+  const versionsBox = el("div", { class: "version-history" }, [
+    el("p", { class: "muted", text: "Loading versions…" })
+  ]);
+  box.appendChild(versionsBox);
+  try {
+    const versions = await fetchAppVersions(app.id);
+    versionsBox.innerHTML = "";
+    if (!versions.length) {
+      versionsBox.appendChild(el("div", { class: "version-row" }, [
+        el("div", {}, [
+          el("strong", { text: "Version " + (app.version || "—") }),
+          el("div", { class: "muted", text: "Current release" })
+        ]),
+        el("a", { class: "btn btn-primary btn-sm", text: "Download", attrs: {
+          href: safeHttpsUrl(app.downloadUrl) || "#", target: "_blank", rel: "noopener noreferrer"
+        } })
+      ]));
+    } else {
+      versions.forEach(v => {
+        const url = safeHttpsUrl(v.downloadUrl);
+        const row = el("div", { class: "version-row" }, [
+          el("div", { class: "version-info" }, [
+            el("strong", { text: "Version " + (v.version || v.id) }),
+            v.isLatest ? el("span", { class: "version-latest", text: "LATEST" }) : null,
+            el("div", { class: "muted", text: v.releaseNotes || "Release available" })
+          ]),
+          url && isGithubHost(url) ? el("button", {
+            class: "btn btn-primary btn-sm", text: "Download",
+            on: { click: () => {
+              const a = document.createElement("a");
+              a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+              document.body.appendChild(a); a.click(); a.remove();
+              incrementVersionDownload(app.id, v.id);
+              incrementDownload(app.id);
+            }}
+          }) : el("span", { class: "muted", text: "Unavailable" })
+        ]);
+        versionsBox.appendChild(row);
+      });
+    }
+  } catch (err) {
+    console.warn("[AppNest] Version history unavailable:", err);
+    versionsBox.innerHTML = "";
+    versionsBox.appendChild(el("p", { class: "muted", text: "Version history is temporarily unavailable." }));
+  }
 
   if (app.notes) {
     box.appendChild(el("h3", { text: "What's New", attrs: { style: "margin:18px 0 8px;font-size:1rem;" } }));
