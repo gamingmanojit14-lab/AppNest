@@ -216,3 +216,29 @@ export async function deleteAppVersion(appId, versionId) {
   if (snap.data().isLatest) throw new Error("Select another latest version before deleting this one.");
   return deleteDoc(ref);
 }
+
+
+/** Import a scanned repository and all of its APK release assets without losing history. */
+export async function importAppWithVersions(appData, versions) {
+  const appRef = await createApp(appData);
+  const cleaned = (versions || []).filter(v => v.downloadUrl && v.version);
+  if (!cleaned.length) throw new Error("No APK release versions were selected for import.");
+  const latest = cleaned[0];
+  const batchData = cleaned.map((v, index) => {
+    const base = `${v.version}-${v.assetName || "apk"}`.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").slice(0, 120);
+    return { id: `${base || "version"}-${index}`, data: {
+      ...v, downloads: 0, isLatest: index === 0,
+      publishedAt: v.publishedAt ? new Date(v.publishedAt) : serverTimestamp(),
+      createdAt: serverTimestamp()
+    }};
+  });
+  for (const item of batchData) {
+    await setDoc(doc(db, APPS, appRef.id, "versions", item.id), item.data);
+  }
+  await updateDoc(doc(db, APPS, appRef.id), {
+    version: latest.version, versionCode: latest.versionCode || null,
+    downloadUrl: latest.downloadUrl, releasePageUrl: latest.releasePageUrl || "",
+    notes: latest.releaseNotes || "", updatedAt: serverTimestamp()
+  });
+  return appRef.id;
+}

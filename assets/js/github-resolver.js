@@ -124,11 +124,17 @@ export async function scanGithubRepository(raw) {
   }
   const repoInfo = await api(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
   if (!repoInfo) throw new Error("Repository not found or not public.");
-  const [readme, releases, tree] = await Promise.all([
+  const [readme, tree] = await Promise.all([
     api(`/repos/${owner}/${repo}/readme`),
-    api(`/repos/${owner}/${repo}/releases?per_page=30`),
     api(`/repos/${owner}/${repo}/git/trees/${encodeURIComponent(repoInfo.default_branch || "main")}?recursive=1`)
   ]);
+  // GitHub returns at most 100 releases per page. Walk pages so older APK releases are retained.
+  const releases = [];
+  for (let page = 1; page <= 10; page++) {
+    const pageRows = await api(`/repos/${owner}/${repo}/releases?per_page=100&page=${page}`) || [];
+    releases.push(...pageRows);
+    if (pageRows.length < 100) break;
+  }
   const decode = b64 => {
     try { return decodeURIComponent(escape(atob((b64 || "").replace(/\n/g, "")))); }
     catch { try { return atob((b64 || "").replace(/\n/g, "")); } catch { return ""; } }
@@ -153,9 +159,14 @@ export async function scanGithubRepository(raw) {
   const gradleCode = (gradleText.match(/versionCode\s*[= ]\s*(\d+)/) || [])[1];
   const latestRelease = (releases || []).find(r => !r.draft && !r.prerelease) || (releases || [])[0] || null;
   const releaseVersion = latestRelease?.tag_name?.replace(/^v/i, "");
-  const apkAssets = (releases || []).flatMap(r => (r.assets || [])
+  const releaseApks = (releases || []).flatMap(r => (r.assets || [])
     .filter(a => /\.apk$/i.test(a.name))
-    .map(a => ({ name:a.name, size:a.size, url:a.browser_download_url, release:r })));
+    .map(a => ({ name:a.name, size:a.size, url:a.browser_download_url, release:r, source: "release" })));
+  const repositoryApks = (tree?.tree || []).filter(x => x.type === "blob" && /\.apk$/i.test(x.path))
+    .map(x => ({ name: x.path.split("/").pop(), path: x.path, size: x.size || null,
+      url: `https://raw.githubusercontent.com/${owner}/${repo}/${repoInfo.default_branch}/${x.path.split("/").map(encodeURIComponent).join("/")}`,
+      release: null, source: "repository" }));
+  const apkAssets = [...releaseApks, ...repositoryApks];
   const imagePaths = files.filter(f => /\.(png|jpe?g|webp|svg)$/i.test(f));
   const preferred = imagePaths.find(f => /(^|\/)(app[-_]?icon|ic_launcher|logo|icon)([-_.@/]|$)/i.test(f))
     || imagePaths.find(f => /(^|\/)assets?\//i.test(f))
@@ -186,4 +197,76 @@ export async function scanGithubRepository(raw) {
       url: `https://raw.githubusercontent.com/${owner}/${repo}/${repoInfo.default_branch}/${path.split("/").map(encodeURIComponent).join("/")}`
     }))
   };
+}
+
+
+/** Fetch every public repository for a GitHub user/org (up to safety limit). */
+export async function scanGithubProfile(raw, maxRepos = 1000, onProgress = () => {}) {
+  const url = new URL((raw || "").trim());
+  if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname)) {
+    throw new Error("Enter a GitHub profile URL such as https://github.com/USERNAME");
+  }
+  const username = url.pathname.split("/").filter(Boolean)[0];
+  if (!username || ["settings", "explore", "topics", "marketplace", "features"].includes(username.toLowerCase())) {
+    throw new Error("This is not a valid GitHub user/organization profile URL.");
+  }
+  const profile = await ghFetch(`/users/${encodeURIComponent(username)}`);
+  const endpoint = profile?.type === "Organization" ? `/orgs/${encodeURIComponent(username)}/repos?type=public&sort=updated&per_page=100&page=` : `/users/${encodeURIComponent(username)}/repos?type=owner&sort=updated&per_page=100&page=`;
+  const all = [];
+  for (let page = 1; page <= 10 && all.length < maxRepos; page++) {
+    const rows = await ghFetch(`${endpoint}${page}`);
+    if (!Array.isArray(rows) || !rows.length) break;
+    all.push(...rows.slice(0, Math.max(0, maxRepos - all.length)));
+    onProgress({ stage: "repositories", done: all.length, total: maxRepos, username });
+    if (rows.length < 100) break;
+  }
+  const results = [];
+  for (let i = 0; i < all.length; i++) {
+    onProgress({ stage: "scanning", done: i + 1, total: all.length, repository: all[i].full_name });
+    try {
+      const scanned = await scanGithubRepository(all[i].html_url);
+      if (scanned.apkAssets.length) results.push(scanned);
+    } catch (error) {
+      results.push({ owner: all[i].owner.login, repo: all[i].name, repositoryUrl: all[i].html_url,
+        name: all[i].name.replace(/[-_]/g, " "), description: all[i].description || "",
+        iconUrl: "", version: "", versionCode: null,
+        releasePageUrl: `${all[i].html_url}/releases`, releaseNotes: "",
+        apkAssets: [], scanError: error.message, imageCandidates: [] });
+    }
+  }
+  return { username, repositoriesScanned: all.length, results };
+}
+
+/** Search public repositories globally by category/query, then inspect APK releases. */
+export async function searchGithubApkRepositories({ category = "Android", query = "", limit = 20, onProgress = () => {} } = {}) {
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  const categoryTerms = {
+    "All Categories": "android",
+    "Video & Streaming": "android video OR streaming",
+    "Downloaders": "android downloader",
+    "Tools & Utilities": "android tools",
+    "Photo & Editing": "android photo OR image editor",
+    "Music & Audio": "android music OR audio",
+    "Games": "android game",
+    "Education": "android education",
+    "Internet & Network": "android network OR browser",
+    "Security": "android security",
+    "Others": "android"
+  };
+  const terms = [categoryTerms[category] || category, query.trim()].filter(Boolean).join(" ");
+  const q = `${terms} in:name,description,readme`;
+  const found = await ghFetch(`/search/repositories?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${safeLimit}`);
+  const results = [];
+  const repos = found.items || [];
+  for (let i = 0; i < repos.length; i++) {
+    onProgress({ stage: "scanning", done: i + 1, total: repos.length, repository: repos[i].full_name });
+    try {
+      const scanned = await scanGithubRepository(repos[i].html_url);
+      if (scanned.apkAssets.length) results.push(scanned);
+    } catch (error) {
+      // A single inaccessible or rate-limited repository should not erase earlier results.
+      if (/rate limit/i.test(error.message)) throw error;
+    }
+  }
+  return { query: q, repositoriesScanned: repos.length, results };
 }

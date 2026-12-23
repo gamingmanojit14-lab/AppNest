@@ -3,15 +3,16 @@
  * Mounted by main.js only after admin auth is verified.
  */
 import {
-  fetchAllApps, createApp, updateApp, deleteApp, setPublished, createAppVersion
+  fetchAllApps, createApp, updateApp, deleteApp, setPublished, createAppVersion, importAppWithVersions
 } from "./firebase-service.js";
-import { resolveApkAssets, validateDirectApkUrl, parseGithubUrl, scanGithubRepository } from "./github-resolver.js";
+import { resolveApkAssets, validateDirectApkUrl, parseGithubUrl, scanGithubRepository, scanGithubProfile, searchGithubApkRepositories } from "./github-resolver.js";
 import { el, fmtNumber, fmtDate, safeHttpsUrl, toast, debounce } from "./ui.js";
 
 let opts = null;
 let allApps = [];
 let adminFilter = "";
 let pendingAssets = []; // assets found by resolver
+let bulkItems = [];
 
 export async function mountAdminDashboard(options) {
   opts = options;
@@ -19,6 +20,7 @@ export async function mountAdminDashboard(options) {
   wirePublishForm();
   wireResolver();
   wireGithubScanner();
+  wireBulkImporter();
   await refresh();
   return { refresh };
 }
@@ -392,5 +394,119 @@ function wireResolver() {
     } finally {
       btn.disabled = false;
     }
+  });
+}
+
+
+// ---------- Multi-source GitHub APK importer ----------
+function wireBulkImporter() {
+  const status = document.getElementById("bulkScanStatus");
+  const preview = document.getElementById("bulkPreview");
+  const list = document.getElementById("bulkPreviewList");
+  if (!status || status.dataset.wired) return;
+  status.dataset.wired = "1";
+
+  const showStatus = message => { status.hidden = false; status.textContent = message; };
+  const scanOne = async url => {
+    showStatus("Scanning repository metadata and all available APK releases…");
+    return await scanGithubRepository(url);
+  };
+  const showPreview = (items, title) => {
+    bulkItems = items;
+    list.innerHTML = "";
+    document.getElementById("bulkPreviewTitle").textContent = `${title} · ${items.length} repository result(s)`;
+    items.forEach((item, index) => {
+      const row = document.createElement("div"); row.className = "bulk-preview-item";
+      const check = document.createElement("input"); check.type = "checkbox"; check.checked = item.apkAssets?.length > 0; check.disabled = !item.apkAssets?.length;
+      check.dataset.index = String(index);
+      const body = document.createElement("div"); body.className = "bulk-preview-info";
+      const name = document.createElement("strong"); name.textContent = item.name || `${item.owner}/${item.repo}`;
+      const meta = document.createElement("small");
+      meta.textContent = `${item.owner}/${item.repo} · ${item.apkAssets?.length || 0} APK asset(s) · ${item.iconUrl ? "logo found" : "no logo detected"}${item.scanError ? " · " + item.scanError : ""}`;
+      body.append(name, meta);
+      const link = document.createElement("a"); link.href = item.repositoryUrl; link.target = "_blank"; link.rel = "noopener"; link.textContent = "Repository";
+      row.append(check, body, link); list.appendChild(row);
+    });
+    preview.hidden = false;
+    showStatus("Preview ready. Review the detected apps and select which ones to publish. Older releases are retained as version history.");
+  };
+
+  document.getElementById("globalSearchBtn")?.addEventListener("click", async e => {
+    const btn = e.currentTarget; btn.disabled = true; preview.hidden = true;
+    try {
+      const limit = Math.max(1, Math.min(100, Number(document.getElementById("globalLimit").value) || 20));
+      const result = await searchGithubApkRepositories({
+        category: document.getElementById("globalCategory").value,
+        query: document.getElementById("globalKeyword").value,
+        limit,
+        onProgress: p => showStatus(`Global search: inspecting ${p.done}/${p.total} — ${p.repository || "repositories"}`)
+      });
+      showPreview(result.results, `Global search (${result.repositoriesScanned} repositories inspected)`);
+    } catch (err) { showStatus(err.message || "Global GitHub search failed."); toast(status.textContent, "error"); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("profileScanBtn")?.addEventListener("click", async e => {
+    const btn = e.currentTarget; btn.disabled = true; preview.hidden = true;
+    try {
+      const max = Math.max(1, Math.min(1000, Number(document.getElementById("profileLimit").value) || 100));
+      const result = await scanGithubProfile(document.getElementById("profileUrl").value, max,
+        p => showStatus(p.stage === "repositories" ? `Loading public repositories: ${p.done}…` : `Scanning ${p.done}/${p.total}: ${p.repository}`));
+      showPreview(result.results, `Profile @${result.username} (${result.repositoriesScanned} repositories inspected)`);
+    } catch (err) { showStatus(err.message || "Profile scan failed."); toast(status.textContent, "error"); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("singleRepoScanBtn")?.addEventListener("click", async e => {
+    const btn = e.currentTarget; btn.disabled = true; preview.hidden = true;
+    try {
+      const item = await scanOne(document.getElementById("singleRepoUrl").value);
+      showPreview([item], "Single repository scan");
+    } catch (err) { showStatus(err.message || "Repository scan failed."); toast(status.textContent, "error"); }
+    finally { btn.disabled = false; }
+  });
+
+  document.getElementById("publishSelectedBtn")?.addEventListener("click", async e => {
+    const btn = e.currentTarget;
+    const selected = [...list.querySelectorAll('input[type="checkbox"]:checked')]
+      .map(input => bulkItems[Number(input.dataset.index)]).filter(item => item?.apkAssets?.length);
+    if (!selected.length) return toast("Select at least one repository containing APK releases.", "error");
+    btn.disabled = true; let success = 0; const errors = [];
+    try {
+      for (const item of selected) {
+        try {
+          const assets = [...item.apkAssets].sort((a, b) =>
+            new Date(b.release?.published_at || b.release?.created_at || 0) - new Date(a.release?.published_at || a.release?.created_at || 0));
+          const versions = assets.map(asset => ({
+            version: asset.release?.tag_name || (asset.source === "repository" ? `Repository file: ${asset.path}` : item.version || "unknown"),
+            versionCode: null,
+            downloadUrl: asset.url,
+            assetName: asset.name,
+            releasePageUrl: asset.release?.html_url || (asset.path ? `${item.repositoryUrl}/blob/HEAD/${asset.path}` : item.releasePageUrl),
+            releaseNotes: asset.release?.body || (asset.source === "repository" ? "APK stored in the repository (not a GitHub Release)." : ""),
+            repositoryUrl: item.repositoryUrl,
+            publishedAt: asset.release?.published_at || asset.release?.created_at || null
+          }));
+          const first = versions[0];
+          await importAppWithVersions({
+            name: item.name || `${item.owner}/${item.repo}`,
+            category: (() => { const c = document.getElementById("globalCategory")?.value; return !c || c === "All Categories" ? document.getElementById("fCategory").value : c; })(),
+            version: first.version, versionCode: null,
+            android: "Android (version not detected)",
+            description: item.description || `${item.owner}/${item.repo}`,
+            notes: first.releaseNotes,
+            iconUrl: item.iconUrl || "",
+            downloadUrl: first.downloadUrl,
+            releasePageUrl: first.releasePageUrl,
+            repositoryUrl: item.repositoryUrl,
+            published: true
+          }, versions);
+          success++;
+        } catch (err) { errors.push(`${item.owner}/${item.repo}: ${err.message}`); }
+      }
+      await refresh(); opts?.onChanged?.();
+      showStatus(`Import finished: ${success}/${selected.length} app(s) published.${errors.length ? " Errors: " + errors.join(" | ") : ""}`);
+      toast(`${success} app(s) imported with their APK release history.`, success ? "success" : "error");
+    } finally { btn.disabled = false; }
   });
 }
