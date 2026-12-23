@@ -46,6 +46,24 @@ service cloud.firestore {
       // Admin-only delete.
       allow delete: if isAdmin();
 
+
+      // Version history: visitors may read versions of published apps.
+      // Only an authenticated administrator can create, edit or remove versions.
+      match /versions/{versionId} {
+        allow read: if isAdmin()
+          || get(/databases/$(database)/documents/apps/$(appId)).data.published == true;
+
+        allow create, delete: if isAdmin();
+
+        allow update: if isAdmin()
+          || (
+            !isSignedIn()
+            && get(/databases/$(database)/documents/apps/$(appId)).data.published == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['downloads'])
+            && request.resource.data.downloads == resource.data.downloads + 1
+          );
+      }
+
       // ---- Download counter (public, restricted) ----
       // This is a *secondary* match that whitelists ONLY the
       // downloads field for anonymous increment by exactly +1.

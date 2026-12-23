@@ -51,3 +51,49 @@ Install the Firebase CLI if needed:
 ```bash
 npm install -g firebase-tools
 firebase login
+
+
+## GitHub repository auto-import and version history
+
+The Admin → Publish New form now includes **GitHub Repository URL — Auto Import**.
+Paste a public repository URL and select **Scan Repository**. The scanner uses
+the unauthenticated GitHub REST API to inspect repository metadata, README,
+Gradle files, image assets and public Releases. It attempts to detect:
+
+- App name (README heading, then repository name)
+- Description (repository description, then README introduction)
+- Version name / version code (Gradle, then latest public release tag)
+- An image asset that looks like an app icon (best-effort)
+- Latest release notes and APK release assets
+
+The scanner is best-effort. Repositories use different layouts, so always review
+the detected values and select/check the correct APK URL before publishing.
+Public GitHub API rate limits apply; no token is required.
+
+### Version history
+
+Each app has a `versions` subcollection:
+
+`apps/{appId}/versions/{versionId}`
+
+Publishing a new app creates its first version record. Editing an app and
+changing its version number creates a new version record while retaining the
+previous one. The public app details view displays all saved versions and
+separate GitHub download links.
+
+For an existing app created before this feature, the first version change
+backfills its previous current version into the history before adding the new
+one. Existing app documents remain in place.
+
+### Deploy updated Firestore rules
+
+Publish the included `firestore.rules` in Firebase Console → Firestore Database
+→ Rules, or deploy with Firebase CLI. The rules permit public reads of version
+history only for published apps, admin-only version creation/deletion, and a
+restricted +1 public version download counter.
+
+### APK hosting
+
+APK files remain hosted as GitHub Release assets. AppNest stores the release
+asset URL; it does not upload APK binaries into Firestore. A GitHub release
+asset must be a public `.apk` asset for direct download to work.
