@@ -150,6 +150,34 @@
 
       <!-- TAB: publish -->
       <div class="tab-panel" data-panel="publish" hidden>
+        <section class="repo-import-hub">
+          <h3>GitHub APK Import Center</h3>
+          <p class="hint">Choose one of the four import methods. Scanned items appear in Preview first; only selected apps are published.</p>
+          <div class="import-mode-grid">
+            <label class="field"><span>1. Global GitHub APK Search</span>
+              <select id="globalCategory">
+                <option>All Categories</option><option>Video &amp; Streaming</option><option>Downloaders</option><option>Tools &amp; Utilities</option><option>Photo &amp; Editing</option><option>Music &amp; Audio</option><option>Games</option><option>Education</option><option>Internet &amp; Network</option><option>Security</option><option>Others</option>
+              </select>
+            </label>
+            <label class="field"><span>Search keyword (optional)</span><input id="globalKeyword" type="text" placeholder="e.g. offline music player" /></label>
+            <label class="field"><span>Maximum repositories to inspect</span><input id="globalLimit" type="number" min="1" max="100" value="20" /></label>
+            <button type="button" class="btn btn-primary" id="globalSearchBtn">Search GitHub APKs</button>
+          </div>
+          <div class="import-mode-grid">
+            <label class="field field-full"><span>2. Full GitHub Profile URL (user or organization)</span><input id="profileUrl" type="url" placeholder="https://github.com/USERNAME" /></label>
+            <label class="field"><span>Maximum public repositories to scan</span><input id="profileLimit" type="number" min="1" max="1000" value="100" /></label>
+            <button type="button" class="btn btn-primary" id="profileScanBtn">Scan Profile &amp; All Releases</button>
+          </div>
+          <div class="import-mode-grid">
+            <label class="field field-full"><span>3. Single Repository URL</span><input id="singleRepoUrl" type="url" placeholder="https://github.com/OWNER/REPOSITORY" /></label>
+            <button type="button" class="btn btn-ghost" id="singleRepoScanBtn">Scan Single Repository</button>
+          </div>
+          <p id="bulkScanStatus" class="repo-scan-status" hidden aria-live="polite"></p>
+          <div id="bulkPreview" class="bulk-preview" hidden>
+            <div class="bulk-preview-head"><strong id="bulkPreviewTitle">Scan Preview</strong><button type="button" class="btn btn-primary" id="publishSelectedBtn">Publish Selected</button></div>
+            <div id="bulkPreviewList"></div>
+          </div>
+        </section>
         <form id="publishForm" class="form grid-form">
           <input type="hidden" id="editId" value="" />
           <h3 class="form-heading" id="publishHeading">Publish New Application</h3>

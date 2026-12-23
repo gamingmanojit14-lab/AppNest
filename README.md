@@ -97,3 +97,19 @@ restricted +1 public version download counter.
 APK files remain hosted as GitHub Release assets. AppNest stores the release
 asset URL; it does not upload APK binaries into Firestore. A GitHub release
 asset must be a public `.apk` asset for direct download to work.
+
+## GitHub APK Import Center (multi-source)
+The Admin → Publish New tab now includes four import paths:
+
+1. **Global GitHub APK Search** — search public repositories by category and optional keyword, with a configurable repository inspection limit (1–100).
+2. **GitHub Profile / Organization** — scan public repositories owned by a GitHub user or organization, with a configurable limit (1–1000).
+3. **Single Repository** — scan one public repository URL.
+4. **Manual Entry** — continue using the regular application form below the scanner.
+
+All scan modes show a Preview list before publishing. Select the repositories to import. Each selected repository becomes a separate AppNest app entry, with each APK asset found in its GitHub Releases saved as an individual version-history record. The newest release is marked latest; older releases and multiple APK assets remain available separately. Repository logos are extracted from likely icon/logo image files when present; no logo is fabricated when none is found.
+
+**Important API limits:** public unauthenticated GitHub API access is rate-limited. Profile scans can involve several API requests per repository, so large scans may stop when GitHub rate limits are reached. Reduce the scan limit and retry after the reset time. The global search endpoint is also limited to the first 100 search results per query. The scanner currently reads up to 1,000 release records per repository (10 pages × 100).
+
+After replacing the project files, deploy the updated Firestore Rules from `firestore.rules` if they have not already been deployed. No Firebase configuration values need to be changed.
+
+APK discovery checks both GitHub Release assets and `.apk` files committed directly in the repository tree. Repository-stored APKs are labelled as repository files in the version history; they are not incorrectly presented as formal GitHub Releases.
